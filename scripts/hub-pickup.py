@@ -160,6 +160,14 @@ def main(dry=False):
     except BlockingIOError:
         return 0  # previous run still going
     seen = set(json.loads(STATE.read_text())) if STATE.exists() else set()
+    if not dry:  # automation #68: copy Inbox.md and My Day.md before anything below writes to them
+        try:
+            p = subprocess.run([sys.executable, str(ROOT / "scripts/capture-snapshot.py")], cwd=ROOT,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            for w in (p.stdout if p.returncode == 0 else f"failed: {p.stderr.strip()[-200:]}").splitlines():
+                log(f"snapshot: {w}")
+        except Exception as e:  # never block the agent pickup below
+            log(f"snapshot: failed: {type(e).__name__}: {e}"[:300])
     if not dry:  # #245: keep hub dash/ship fresh between /daily runs (the script publishes the fix itself)
         try:
             subprocess.run([sys.executable, str(ROOT / "scripts/ship-position.py")], cwd=ROOT,
