@@ -43,7 +43,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-UA = "sea-ice-outlook/1.0 (NOAA Ship Fairweather /daily; accounts@dmanda.com)"
+UA = "sea-ice-outlook/1.0"  # generic on purpose: no name, project or contact address goes to an outside service (#66)
 API = "https://api.weather.gov"
 R_NM = 3440.065  # earth radius, nautical miles
 

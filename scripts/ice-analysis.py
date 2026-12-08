@@ -54,7 +54,7 @@ from pathlib import Path
 ANALYSIS_URL = "https://www.weather.gov/source/afc/icedata/full_latest.zip"
 FORECAST_URL = "https://www.weather.gov/source/afc/icedata/forecast_latest.zip"
 USNIC_SYNOPSIS_URL = "https://usicecenter.gov/Products/ArcticSynopsis"
-UA = "llm-land-ice/1.0 (NOAA Ship Fairweather daily pull; accounts@dmanda.com)"
+UA = "ice-analysis/1.0"  # generic on purpose: no name, project or contact address goes to an outside service (#66)
 
 # Shapefile CRS: PROJCS["WGS_1984_Stereographic_North_Pole", ... Central_Meridian 180,
 # Standard_Parallel_1 60, WGS84 spheroid, metres]. Read from the .prj at runtime and only

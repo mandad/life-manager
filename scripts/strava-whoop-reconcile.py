@@ -21,11 +21,18 @@ Usage:
     cat day.json | python3 scripts/strava-whoop-reconcile.py --date 2026-05-29
     python3 scripts/strava-whoop-reconcile.py --strava s.json --whoop w.json
     ... --window-min 30 --threshold 0.25 --json
+    ... --strava-utc-offset -7      offset for Strava local start times that carry none (see below)
+    python3 scripts/strava-whoop-reconcile.py --self-test
+
+Time zones (#71): Whoop stamps are UTC. A Strava start is read from a true UTC field (`start_date`) when
+there is one; otherwise the local time (`start_local`, `start_date_local`) is shifted by that activity's own
+`utc_offset` (seconds, or hours), else by --strava-utc-offset. With neither, it is read as UTC and the output
+carries a WARNING line. The Strava connector's list gives only `start_local`, so pass the offset on those days.
 """
 import argparse
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 def first(d, *keys, default=None):
@@ -59,14 +66,44 @@ def parse_dt(v):
     return dt.astimezone(timezone.utc)
 
 
-def norm_strava(a):
-    start = parse_dt(first(a, "start_date", "start_date_local", "start"))
-    dur_s = first(a, "elapsed_time", "moving_time", "duration", default=None)
+def strava_start(a, default_offset_h=None):
+    """(UTC start, offset_known). A true UTC field wins; otherwise the local wall-clock time is shifted by
+    the activity's own `utc_offset` (Strava API: seconds; hours also accepted), else by `default_offset_h`.
+    With no offset at all the local time is read as UTC, as before, and offset_known is False."""
+    utc = parse_dt(first(a, "start_date", "start_date_utc", "start_utc"))
+    if utc:
+        return utc, True
+    for key in ("start_date_local", "start_local", "start"):
+        v = a.get(key)
+        if v is None:
+            continue
+        if isinstance(v, (int, float)):  # epoch seconds
+            return parse_dt(v), True
+        try:
+            dt = datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None, True
+        # An explicit zone is real, except "Z" on a *_local field: the Strava API writes local time that way.
+        if dt.tzinfo is not None and (dt.utcoffset() or key == "start"):
+            return dt.astimezone(timezone.utc), True
+        off = first(a, "utc_offset", default=default_offset_h)
+        if not isinstance(off, (int, float)):
+            return dt.replace(tzinfo=timezone.utc), False
+        if abs(off) > 24:  # seconds (Strava API) rather than hours
+            off /= 3600
+        return dt.replace(tzinfo=timezone.utc) - timedelta(hours=off), True
+    return None, True
+
+
+def norm_strava(a, default_offset_h=None):
+    start, offset_known = strava_start(a, default_offset_h)
+    dur_s = first(a, "elapsed_time", "summary.elapsed_time", "moving_time", "summary.moving_time", "duration")
     return {
         "source": "strava",
         "label": first(a, "name", "type", "sport_type", default="activity"),
         "type": first(a, "sport_type", "type", default=""),
         "start": start,
+        "offset_known": offset_known,
         "dur_min": round(dur_s / 60, 1) if isinstance(dur_s, (int, float)) else None,
         "avg_hr": first(a, "average_heartrate", "average_hr", "avg_hr"),
         "max_hr": first(a, "max_heartrate", "max_hr"),
@@ -107,8 +144,8 @@ def hhmm(dt):
     return dt.astimezone(timezone.utc).strftime("%H:%MZ") if dt else "—"
 
 
-def reconcile(stravas, whoops, window_min, threshold):
-    s_list = [norm_strava(a) for a in stravas]
+def reconcile(stravas, whoops, window_min, threshold, strava_offset_h=None):
+    s_list = [norm_strava(a, strava_offset_h) for a in stravas]
     w_list = [norm_whoop(w) for w in whoops]
     matched = []
     used_w = set()
@@ -133,6 +170,36 @@ def reconcile(stravas, whoops, window_min, threshold):
     strava_only = [s for s in s_list if all(m["strava"] is not s for m in matched)]
     whoop_only = [w for i, w in enumerate(w_list) if i not in used_w]
     return matched, strava_only, whoop_only
+
+
+NO_OFFSET = ("WARNING: Strava start times are local with no UTC offset, so they were read as UTC and unmatched "
+             "lines may be false. Pass --strava-utc-offset HOURS, or add \"utc_offset\" to each activity.")
+
+
+def self_test():
+    whoops = [{"start": "2026-11-22T17:05:10.000Z", "end": "2026-11-22T17:45:10.000Z", "sport_name": "walking"},
+              {"start": "2026-11-21T17:30:00.000Z", "end": "2026-11-21T18:00:00.000Z", "sport_name": "walking"}]
+    tucson = {"name": "Tucson walk", "start_local": "2026-11-22T10:05:00", "utc_offset": -25200,
+              "summary": {"elapsed_time": 2400}}
+    alaska = {"name": "Alaska walk", "start_date_local": "2026-11-21T08:30:00Z", "utc_offset": -9, "elapsed_time": 1800}
+    ride = {"name": "Evening ride", "start_local": "2026-11-22T18:00:00", "utc_offset": -7}
+    matched, s_only, w_only = reconcile([tucson, alaska, ride], whoops, 30, 0.25)
+    assert [(m["strava"]["label"], m["whoop"]["start"].hour, m["gap_min"]) for m in matched] == \
+        [("Tucson walk", 17, 0.2), ("Alaska walk", 17, 0.0)], matched
+    assert matched[0]["strava"]["dur_min"] == 40.0 and not matched[0]["flags"], matched[0]
+    assert [s["label"] for s in s_only] == ["Evening ride"] and not w_only, (s_only, w_only)
+    md = render_md(matched, s_only, w_only, "", 30, 0.25)
+    assert "Evening ride @ 01:00Z" in md and NO_OFFSET not in md, md
+    # No per-activity offset: the command-line default applies; with neither, read as UTC and say so.
+    bare = {"name": "Tucson walk", "start_local": "2026-11-22T10:05:00"}
+    assert len(reconcile([bare], whoops, 30, 0.25, strava_offset_h=-7)[0]) == 1
+    matched, s_only, w_only = reconcile([bare], whoops, 30, 0.25)
+    assert not matched and len(s_only) == 1 and NO_OFFSET in render_md(matched, s_only, w_only, "", 30, 0.25)
+    # A true UTC field wins over the local one.
+    both = {"name": "Tucson walk", "start_date": "2026-11-22T17:05:00Z", "start_date_local": "2026-11-22T10:05:00Z"}
+    assert len(reconcile([both], whoops, 30, 0.25)[0]) == 1
+    print("self-test OK: Tucson walk (UTC-7) matched, Alaska walk (UTC-9) matched, unmatched ride still reported")
+    return 0
 
 
 def render_md(matched, strava_only, whoop_only, date, window_min, threshold):
@@ -165,6 +232,8 @@ def render_md(matched, strava_only, whoop_only, date, window_min, threshold):
         f"noise, not a data problem. Unmatched items or large deltas are the signal._"
     )
     out += ["", note]
+    if any(not s["offset_known"] for s in [m["strava"] for m in matched] + strava_only):
+        out += ["", NO_OFFSET]
     return "\n".join(out)
 
 
@@ -177,7 +246,12 @@ def main():
     ap.add_argument("--window-min", type=float, default=30, help="match window, minutes (default 30)")
     ap.add_argument("--threshold", type=float, default=0.25, help="delta flag threshold 0-1 (default 0.25)")
     ap.add_argument("--json", action="store_true", help="emit structured JSON instead of markdown")
+    ap.add_argument("--strava-utc-offset", type=float, metavar="HOURS",
+                    help="UTC offset of Strava local start times that carry none of their own (e.g. -7, -9)")
+    ap.add_argument("--self-test", action="store_true", help="run the time-zone matching self-test and exit")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
     if args.strava or args.whoop:
         stravas = json.load(open(args.strava)) if args.strava else []
@@ -194,7 +268,7 @@ def main():
     if isinstance(whoops, dict):
         whoops = whoops.get("workouts") or whoops.get("records") or []
 
-    matched, s_only, w_only = reconcile(stravas, whoops, args.window_min, args.threshold)
+    matched, s_only, w_only = reconcile(stravas, whoops, args.window_min, args.threshold, args.strava_utc_offset)
 
     if args.json:
         def clean(d):
@@ -204,6 +278,8 @@ def main():
                          "strava": clean(m["strava"]), "whoop": clean(m["whoop"])} for m in matched],
             "strava_only": [clean(s) for s in s_only],
             "whoop_only": [clean(w) for w in w_only],
+            "warnings": [NO_OFFSET] if any(not m["strava"]["offset_known"] for m in matched)
+            or any(not s["offset_known"] for s in s_only) else [],
         }, indent=2))
     else:
         print(render_md(matched, s_only, w_only, args.date, args.window_min, args.threshold))

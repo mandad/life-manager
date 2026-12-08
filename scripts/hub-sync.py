@@ -117,7 +117,8 @@ def radar_deadlines():
     return {"items": items}
 
 
-DO_SECTION = re.compile(r"^# ✅ Do — today only[^\n]*\n(.*?)(?=^# )", re.M | re.S)
+# Any "# ✅ Do — ..." heading: an evening page titled "tonight only" pushed no dash/today on 2026-11-30.
+DO_SECTION = re.compile(r"^# ✅ Do —[^\n]*\n(.*?)(?=^# )", re.M | re.S)
 DO_GROUPS = {"Pinned": "pinned", "Surfacing": "surfacing", "Squeeze": "squeeze"}
 
 

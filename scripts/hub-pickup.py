@@ -72,7 +72,7 @@ End with one short line per item: what you did."""
 
 def log(line):
     with LOG.open("a", encoding="utf-8") as f:
-        f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {line}\n")
+        f.write(f"{dt.datetime.now().astimezone():%Y-%m-%d %H:%M %Z} {line}\n")  # #70: the laptop's zone travels, so label it
 
 
 def log_done(dry=False):
@@ -92,7 +92,7 @@ def log_done(dry=False):
     for d in new:
         title = re.sub(r"\s+", " ", d["title"]).strip()
         if not re.search(r"^- Done \(checked off on the dashboard [^)]*\): " + re.escape(title) + "$", text, re.M):  # a crash after the write must not jot it twice
-            jots += f"- Done (checked off on the dashboard {dt.datetime.fromtimestamp(int(d.get('done_at') or 0)):%a %m/%d %H:%M}): {title}\n"
+            jots += f"- Done (checked off on the dashboard {dt.datetime.fromtimestamp(int(d.get('done_at') or 0)).astimezone():%a %m/%d %H:%M %Z}): {title}\n"
     body = sec.group(1)
     empty = re.search(r"^-[ \t]*$", body, re.M)
     at = sec.start(1) + (empty.start() if empty else len(body.rstrip("\n")) + 1)
@@ -191,7 +191,7 @@ def main(dry=False):
 
     items = [f"- action #{r['id']} from {r['created_by']}: {r['title']}\n  {(r.get('body') or '').strip()[:2000]}" for r in acts]
     items += [hook.post_line(m, 2000).lstrip("\n") for m in msgs]
-    prompt = PROMPT.format(now=dt.datetime.now().strftime("%Y-%m-%d %H:%M"), items="\n".join(items),
+    prompt = PROMPT.format(now=dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z"), items="\n".join(items),
                            broadcast=hook.BROADCAST_RULE)
     if dry:
         print(prompt)
